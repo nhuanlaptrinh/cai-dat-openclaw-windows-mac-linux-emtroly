@@ -1,6 +1,6 @@
 ---
 name: cai-dat-openclaw-windows-mac-linux-emtroly
-description: "Cài đặt hoặc sửa OpenClaw trên Windows, macOS và Linux với Python/pip, gateway local và Token Codex; chỉ chọn gpt-6.2-sol, GPT-6.1-terra, gpt-6.3-astra, mặc định gpt-6.2-sol. Không tự cài/login Codex CLI hoặc bật DeepSeek."
+description: "Cài đặt hoặc nâng cấp OpenClaw lên phiên bản stable cao nhất hiện nay trên Windows, macOS và Linux với Python/pip, gateway local chạy ngầm và Token Codex; chỉ chọn gpt-6.2-sol, GPT-6.1-terra, gpt-6.3-astra, mặc định gpt-6.2-sol. Không tự cài/login Codex CLI hoặc bật DeepSeek."
 ---
 
 # Cai Dat OpenClaw Windows, macOS, Linux
@@ -15,10 +15,10 @@ description: "Cài đặt hoặc sửa OpenClaw trên Windows, macOS và Linux v
 ## Defaults
 
 - Dashboard URL must always be `http://127.0.0.1:18789/`.
-- OpenClaw CLI must be installed at a stable release **from `2026.10.6` onwards (`>= 2026.10.6`)** (installer default `OPENCLAW_VERSION=2026.11.2`, configurable via `OPENCLAW_VERSION` or `-OpenClawVersion` to any stable release `>= 2026.10.6`).
-- Do not use an unpinned `latest` tag or any release older than `2026.10.6`. Verify the Node engine with `npm view "openclaw@$OPENCLAW_VERSION" engines --json`, then confirm `openclaw --version` is `>= 2026.10.6` (and matches `OPENCLAW_VERSION` when explicitly specified).
-- Node.js must satisfy `>=24.22.1 <25 || >=26.12.1` for `2026.10.x` and `>=24.16.0 <25 || >=26.1.0` for `2026.11.x+`. Prefer Node.js `24.x` (`>=24.22.1`); do not accept an older installed Node merely because `node` and `npm` exist.
-- If OpenClaw is already installed at `>= 2026.10.6` and the user did not explicitly request a different `OPENCLAW_VERSION`, keep the installed version without downgrading; if it is absent or `< 2026.10.6`, install/upgrade to `OPENCLAW_VERSION` (`>= 2026.10.6`).
+- OpenClaw CLI must default to the **highest stable release currently published on npm** (`latest` dist-tag, resolved dynamically via `npm view openclaw@latest version` before installing — `2026.12.24` as of 2026-12-30; configurable via `OPENCLAW_VERSION` or `-OpenClawVersion` to pin a specific version).
+- Always resolve `openclaw@latest` to an exact stable version (no pre-release `-beta`/`-alpha`/`-rc` unless explicitly pinned), verify its Node.js requirement via `npm view "openclaw@$OPENCLAW_VERSION" engines.node`, and confirm `openclaw --version` reaches the target version before configuring Gateway.
+- Node.js must satisfy the resolved version's `engines.node` from npm (for `2026.12.24`: `>=24.16.0 <25 || >=26.1.0`). Prefer Node.js `24.x` LTS (or `26.x` compatible); do not accept an older installed Node merely because `node` and `npm` exist.
+- If OpenClaw is absent or older than the resolved latest stable release, install/upgrade to that latest stable release; if it is already at or above the resolved latest stable release and the user did not explicitly pin a different `OPENCLAW_VERSION`, keep it without downgrading.
 - Gateway port must default to `18789`.
 - Gateway bind must default to `loopback` so only the local computer can connect.
 - Gateway auth mode must default to `token`.
@@ -37,7 +37,7 @@ description: "Cài đặt hoặc sửa OpenClaw trên Windows, macOS và Linux v
 ## Workflow
 
 1. Detect the operating system first.
-2. Use a stable OpenClaw version `>= 2026.10.6` (installer default `2026.11.2`; override via `OPENCLAW_VERSION` / `-OpenClawVersion`).
+2. Resolve and install the latest stable OpenClaw release on npm (`OPENCLAW_VERSION=latest` by default; override via `OPENCLAW_VERSION` / `-OpenClawVersion` only if a specific version is requested).
 3. On Windows, prefer `scripts/install_openclaw_windows.ps1`.
 4. On macOS/MacBook, prefer `scripts/install_openclaw_macos.sh`.
 5. On Linux, prefer `scripts/install_openclaw_linux.sh`.
@@ -47,9 +47,10 @@ description: "Cài đặt hoặc sửa OpenClaw trên Windows, macOS và Linux v
 
 ## Cài mới hoặc nâng cấp OpenClaw
 
-- Nếu lệnh `openclaw` đã có trong `PATH`, đọc phiên bản hiện tại trước: nếu đã đạt `>= 2026.10.6` và người dùng không chỉ định bản cụ thể khác thì giữ nguyên không hạ bản; nếu thấp hơn `2026.10.6` (hoặc người dùng yêu cầu bản cụ thể `>= 2026.10.6`), cập nhật bằng `npm install --engine-strict -g "openclaw@${OPENCLAW_VERSION}"`.
-- Nếu chưa có lệnh `openclaw`, cài mới bản stable `${OPENCLAW_VERSION}` (`>= 2026.10.6`, mặc định `2026.11.2`).
-- Cả hai trường hợp đều phải kiểm tra `openclaw --version` đạt `>= 2026.10.6` trước khi chạy onboarding hoặc sửa provider.
+- Trước khi cài, phân giải phiên bản stable cao nhất trên npm bằng `npm view openclaw@latest version` (hoặc dùng bản cụ thể nếu người dùng truyền `OPENCLAW_VERSION` / `-OpenClawVersion`) và kiểm tra yêu cầu Node bằng `npm view "openclaw@${OPENCLAW_VERSION}" engines.node`.
+- Nếu lệnh `openclaw` đã có trong `PATH`, đọc phiên bản hiện tại trước: nếu chưa đạt phiên bản stable cao nhất (hoặc người dùng yêu cầu bản cụ thể khác), cập nhật bằng `npm install --engine-strict -g "openclaw@${OPENCLAW_VERSION}"`; nếu đã đạt hoặc cao hơn bản đích khi dùng `latest` thì giữ nguyên không hạ bản.
+- Nếu chưa có lệnh `openclaw`, cài mới bản stable cao nhất `${OPENCLAW_VERSION}`.
+- Cả hai trường hợp đều phải kiểm tra `openclaw --version` đạt phiên bản đích trước khi chạy onboarding hoặc sửa provider.
 - Không xóa `~/.openclaw`; trên máy đã có cấu hình, backup file liên quan trước khi chạy thật, rồi validate và restart Gateway sau khi cập nhật.
 
 ## Chọn model và kiểm tra trước khi chạy
@@ -58,7 +59,7 @@ description: "Cài đặt hoặc sửa OpenClaw trên Windows, macOS và Linux v
 - Windows: truyền `-Model GPT-6.1-terra` hoặc model được phép khác. Giá trị ngoài danh sách phải bị từ chối trước khi cài đặt.
 - Installer đăng ký đúng ba model vào provider `token-codex`; không tự bật provider khác từ key trong môi trường. Tham số Windows `-SkipDeepSeek` cũ chỉ còn được chấp nhận để tương thích, không bật DeepSeek khi bỏ tham số này.
 - Các installer chưa có dry-run đầy đủ. Không chạy installer chỉ để xem kế hoạch: dùng `bash -n scripts/install_openclaw_linux.sh` hoặc `bash -n scripts/install_openclaw_macos.sh` để kiểm tra cú pháp. Trên Windows, kiểm tra script bằng PowerShell parser trước khi chạy thật.
-- Kiểm tra chỉ đọc: `node --version` và `npm view openclaw@2026.11.2 version engines --json`. Nếu Node hiện có không đạt engines thì nâng Node trước rồi rerun; không dùng `--force` để bỏ qua yêu cầu. Linux Debian/Ubuntu cài Node mới qua NodeSource `24.x`, macOS dùng Homebrew `node@24`, Windows dùng Node.js LTS đạt engines.
+- Kiểm tra chỉ đọc: `node --version` và `npm view openclaw@latest version engines --json`. Nếu Node hiện có không đạt engines thì nâng Node trước rồi rerun; không dùng `--force` để bỏ qua yêu cầu. Linux Debian/Ubuntu cài Node mới qua NodeSource `24.x`, macOS dùng Homebrew `node@24`, Windows dùng Node.js LTS đạt engines.
 - Trước khi chạy thật trên máy đã có config, backup các file liên quan, kiểm tra model đích trong `/v1/models` bằng key trong bộ nhớ và không in credential.
 - Input: API key qua môi trường, model và hệ điều hành. Output: config local tại `~/.openclaw/openclaw.json`, tùy chọn đăng nhập Codex trong `~/.codex/config.toml`, và log trạng thái; không ghi Google Sheet, upload hoặc gửi tin nhắn.
 - Rerun bằng cùng installer và model sau khi backup; nếu lỗi thì khôi phục đúng config đã backup rồi validate trước khi restart.
@@ -216,7 +217,7 @@ winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --acce
 winget install --id Python.Python.3.12 --exact --accept-package-agreements --accept-source-agreements --disable-interactivity
 python -m ensurepip --upgrade
 python -m pip install --upgrade pip
-npm install --engine-strict -g openclaw@2026.11.2
+npm install --engine-strict -g openclaw@latest
 openclaw onboard --non-interactive --accept-risk --mode local --auth-choice skip --skip-channels --skip-search --skip-skills --install-daemon --skip-health --gateway-bind loopback --gateway-auth token --gateway-port 18789 --gateway-token chatbot
 openclaw config set gateway.auth.token chatbot
 openclaw gateway restart
@@ -233,7 +234,7 @@ brew install node@24 python
 export PATH="$(brew --prefix node@24)/bin:$PATH"
 python3 -m ensurepip --upgrade || true
 python3 -m pip install --upgrade pip --break-system-packages || python3 -m pip install --upgrade pip
-npm install --engine-strict -g openclaw@2026.11.2
+npm install --engine-strict -g openclaw@latest
 openclaw onboard --non-interactive --accept-risk --mode local --auth-choice skip --skip-channels --skip-search --skip-skills --install-daemon --skip-health --gateway-bind loopback --gateway-auth token --gateway-port 18789 --gateway-token chatbot
 openclaw config set gateway.auth.token chatbot
 openclaw gateway restart
@@ -247,7 +248,7 @@ sudo apt-get update
 sudo apt-get install -y curl ca-certificates python3 python3-pip
 curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
-sudo npm install --engine-strict -g openclaw@2026.11.2
+sudo npm install --engine-strict -g openclaw@latest
 openclaw onboard --non-interactive --accept-risk --mode local --auth-choice skip --skip-channels --skip-search --skip-skills --install-daemon --skip-health --gateway-bind loopback --gateway-auth token --gateway-port 18789 --gateway-token chatbot
 openclaw config set gateway.auth.token chatbot
 openclaw gateway restart

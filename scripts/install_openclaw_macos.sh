@@ -5,9 +5,13 @@ TOKEN="${TOKEN:-chatbot}"
 PORT="${PORT:-18789}"
 BIND="${BIND:-loopback}"
 SKIP_CODEX="${SKIP_CODEX:-0}"
-MIN_OPENCLAW_VERSION="2026.10.6"
-OPENCLAW_VERSION_EXPLICIT="${OPENCLAW_VERSION:+1}"
-OPENCLAW_VERSION="${OPENCLAW_VERSION:-2026.11.2}"
+REQUESTED_OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
+OPENCLAW_VERSION_EXPLICIT=""
+if [[ "${REQUESTED_OPENCLAW_VERSION}" != "latest" ]]; then
+  OPENCLAW_VERSION_EXPLICIT="1"
+fi
+OPENCLAW_VERSION="${REQUESTED_OPENCLAW_VERSION}"
+OPENCLAW_NODE_ENGINE=""
 DASHBOARD_URL="http://127.0.0.1:${PORT}/"
 TOKEN_CODEX_BASE_URL="https://codex.anhlaptrinh.vn/v1"
 TOKEN_CODEX_MODEL_ID="${TOKEN_CODEX_MODEL_ID:-gpt-6.2-sol}"
@@ -69,26 +73,83 @@ ensure_node() {
   echo "npm installed: $(npm -v)"
 }
 
+resolve_openclaw_target() {
+  if [[ -z "$OPENCLAW_VERSION_EXPLICIT" ]]; then
+    step "Resolving latest stable OpenClaw version from npm"
+    OPENCLAW_VERSION="$(npm view openclaw@latest version | tr -d '[:space:]')"
+    if [[ -z "$OPENCLAW_VERSION" ]] || ! [[ "$OPENCLAW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+      echo "Resolved openclaw@latest version '${OPENCLAW_VERSION}' is not a valid stable release. Set OPENCLAW_VERSION explicitly if needed." >&2
+      exit 1
+    fi
+  else
+    if ! [[ "$OPENCLAW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+      echo "Invalid OPENCLAW_VERSION '${OPENCLAW_VERSION}'. Expected a valid npm version (e.g. 2026.12.24) or 'latest'." >&2
+      exit 2
+    fi
+  fi
+
+  OPENCLAW_NODE_ENGINE="$(npm view "openclaw@${OPENCLAW_VERSION}" engines.node 2>/dev/null | tr '\r\n' ' ' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true)"
+  if [[ -z "$OPENCLAW_NODE_ENGINE" ]]; then
+    OPENCLAW_NODE_ENGINE=">=24.16.0 <25 || >=26.1.0"
+  fi
+  echo "Target OpenClaw version: ${OPENCLAW_VERSION}"
+  echo "Required Node.js engines: ${OPENCLAW_NODE_ENGINE}"
+}
+
 require_supported_node() {
-  OPENCLAW_TARGET_VER="$OPENCLAW_VERSION" node -e '
-const [major, minor, patch] = process.versions.node.split(".").map(Number);
-const m = (process.env.OPENCLAW_TARGET_VER || "").match(/^(\d{4})\.(\d{1,2})\.(\d{1,2})$/);
-if (!m) {
-  console.error(`Invalid OPENCLAW_VERSION "${process.env.OPENCLAW_TARGET_VER}". Expected YYYY.M.D >= 2026.10.6.`);
-  process.exit(2);
-}
-const [, y, mo, d] = m.map(Number);
-if (y < 2026 || (y === 2026 && (mo < 10 || (mo === 10 && d < 6)))) {
-  console.error(`Unsupported OpenClaw target ${process.env.OPENCLAW_TARGET_VER}. Must be >= 2026.10.6.`);
-  process.exit(2);
-}
-const needs2422 = (y === 2026 && mo === 10);
-const supported = needs2422
-  ? ((major === 24 && (minor > 22 || (minor === 22 && patch >= 1))) || major > 26 || (major === 26 && (minor > 12 || (minor === 12 && patch >= 1))))
-  : ((major === 24 && minor >= 16) || major > 26 || (major === 26 && minor >= 1));
+  OPENCLAW_TARGET_VER="$OPENCLAW_VERSION" OPENCLAW_NODE_ENGINE="$OPENCLAW_NODE_ENGINE" node -e '
+const cur = process.versions.node.split(".").map(n => parseInt(n, 10));
+const range = (process.env.OPENCLAW_NODE_ENGINE || ">=24.16.0 <25 || >=26.1.0").trim();
+const target = process.env.OPENCLAW_TARGET_VER || "latest";
+const cmp = (a, b) => {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+};
+const parseVer = (s) => {
+  const m = s.match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0), m[2] !== undefined, m[3] !== undefined];
+};
+const matchToken = (token) => {
+  const m = token.match(/^(>=|<=|>|<|=|\^|~)?(.+)$/);
+  if (!m) return false;
+  const op = m[1] || "=";
+  const p = parseVer(m[2]);
+  if (!p) return false;
+  const v = [p[0], p[1], p[2]];
+  if (op === ">=") return cmp(cur, v) >= 0;
+  if (op === ">") {
+    if (!p[3]) return cur[0] > v[0];
+    if (!p[4]) return cur[0] > v[0] || (cur[0] === v[0] && cur[1] > v[1]);
+    return cmp(cur, v) > 0;
+  }
+  if (op === "<=") {
+    if (!p[3]) return cur[0] <= v[0];
+    if (!p[4]) return cur[0] < v[0] || (cur[0] === v[0] && cur[1] <= v[1]);
+    return cmp(cur, v) <= 0;
+  }
+  if (op === "<") return cmp(cur, v) < 0;
+  if (op === "^") {
+    const upper = v[0] > 0 ? [v[0] + 1, 0, 0] : v[1] > 0 ? [0, v[1] + 1, 0] : [0, 0, v[2] + 1];
+    return cmp(cur, v) >= 0 && cmp(cur, upper) < 0;
+  }
+  if (op === "~") {
+    const upper = p[3] ? [v[0], v[1] + 1, 0] : [v[0] + 1, 0, 0];
+    return cmp(cur, v) >= 0 && cmp(cur, upper) < 0;
+  }
+  if (!p[3]) return cur[0] === v[0];
+  if (!p[4]) return cur[0] === v[0] && cur[1] === v[1];
+  return cmp(cur, v) === 0;
+};
+const clauses = range.split("||").map(s => s.trim()).filter(Boolean);
+const supported = clauses.length > 0 && clauses.some(clause => {
+  const tokens = clause.split(/\s+/).filter(Boolean);
+  return tokens.length > 0 && tokens.every(matchToken);
+});
 if (!supported) {
-  const req = needs2422 ? ">=24.22.1 <25 || >=26.12.1" : ">=24.16.0 <25 || >=26.1.0";
-  console.error(`Unsupported Node.js ${process.versions.node}. OpenClaw ${process.env.OPENCLAW_TARGET_VER} requires ${req}. Install a supported Node.js release, then rerun.`);
+  console.error(`Unsupported Node.js ${process.versions.node}. OpenClaw ${target} requires ${range}. Install a supported Node.js release, then rerun.`);
   process.exit(1);
 }
 '
@@ -109,20 +170,22 @@ ensure_python_pip() {
 
 version_at_least() {
   INSTALLED_RAW="$1" MIN_VER="$2" node -e '
-const m1 = (process.env.INSTALLED_RAW || "").match(/(?:^|\s)(\d{4})\.(\d{1,2})\.(\d{1,2})(?:\s|\(|$)/);
-const m2 = (process.env.MIN_VER || "").match(/^(\d{4})\.(\d{1,2})\.(\d{1,2})$/);
+const m1 = (process.env.INSTALLED_RAW || "").match(/(?:^|\s)v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?(?:\s|\(|$)/);
+const m2 = (process.env.MIN_VER || "").match(/^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?$/);
 if (!m1 || !m2) process.exit(1);
-const a = m1.slice(1).map(Number), b = m2.slice(1).map(Number);
+const a = m1.slice(1, 4).map(Number), b = m2.slice(1, 4).map(Number);
 for (let i = 0; i < 3; i++) {
   if (a[i] > b[i]) process.exit(0);
   if (a[i] < b[i]) process.exit(1);
 }
+if (!m1[4] && m2[4]) process.exit(0);
+if (m1[4] && !m2[4]) process.exit(1);
 process.exit(0);
 '
 }
 
 ensure_openclaw() {
-  local version_pattern="(^|[[:space:]])${OPENCLAW_VERSION//./\\.}([[:space:]]|$)"
+  local version_pattern="(^|[[:space:]])v?${OPENCLAW_VERSION//./\\.}([[:space:]\(]|$)"
   local installed_version=""
   local needs_install="1"
   local action="Installing"
@@ -132,9 +195,9 @@ ensure_openclaw() {
     if [[ "$installed_version" =~ $version_pattern ]]; then
       needs_install="0"
       action="OpenClaw CLI ${OPENCLAW_VERSION} already installed"
-    elif [[ -z "$OPENCLAW_VERSION_EXPLICIT" ]] && version_at_least "$installed_version" "$MIN_OPENCLAW_VERSION"; then
+    elif [[ -z "$OPENCLAW_VERSION_EXPLICIT" ]] && version_at_least "$installed_version" "$OPENCLAW_VERSION"; then
       needs_install="0"
-      action="OpenClaw CLI (${installed_version}) already satisfies >= ${MIN_OPENCLAW_VERSION}"
+      action="OpenClaw CLI (${installed_version}) is already >= latest (${OPENCLAW_VERSION})"
     else
       action="Updating OpenClaw CLI from ${installed_version:-unknown} to ${OPENCLAW_VERSION}"
     fi
@@ -153,8 +216,8 @@ ensure_openclaw() {
     echo "Expected OpenClaw ${OPENCLAW_VERSION}; stopping before configuration." >&2
     exit 1
   fi
-  if ! version_at_least "$installed_version" "$MIN_OPENCLAW_VERSION"; then
-    echo "Expected OpenClaw >= ${MIN_OPENCLAW_VERSION}; stopping before configuration." >&2
+  if [[ -z "$OPENCLAW_VERSION_EXPLICIT" ]] && ! version_at_least "$installed_version" "$OPENCLAW_VERSION"; then
+    echo "Expected OpenClaw >= ${OPENCLAW_VERSION}; stopping before configuration." >&2
     exit 1
   fi
 }
@@ -291,11 +354,12 @@ restart_gateway() {
 step "OpenClaw macOS classroom installer"
 echo "Dashboard will be: ${DASHBOARD_URL}"
 echo "Gateway token will be: ${TOKEN}"
-echo "OpenClaw version will be: ${OPENCLAW_VERSION}"
+echo "Requested OpenClaw version: ${REQUESTED_OPENCLAW_VERSION}"
 
 ensure_macos
 ensure_homebrew
 ensure_node
+resolve_openclaw_target
 require_supported_node
 ensure_python_pip
 ensure_openclaw

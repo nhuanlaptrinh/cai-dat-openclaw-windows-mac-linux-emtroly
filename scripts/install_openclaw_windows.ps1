@@ -12,12 +12,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 $DashboardUrl = "http://127.0.0.1:$Port/"
-$MinOpenClawVersion = "2026.10.6"
-$OpenClawVersionExplicit = [bool]$OpenClawVersion
-if (-not $OpenClawVersion) {
-  $OpenClawVersion = if ($env:OPENCLAW_VERSION) { $env:OPENCLAW_VERSION } else { "2026.11.2" }
-  $OpenClawVersionExplicit = [bool]$env:OPENCLAW_VERSION
+$RequestedOpenClawVersion = $OpenClawVersion
+if (-not $RequestedOpenClawVersion) {
+  $RequestedOpenClawVersion = if ($env:OPENCLAW_VERSION) { $env:OPENCLAW_VERSION } else { "latest" }
 }
+$RequestedOpenClawVersion = $RequestedOpenClawVersion.Trim()
+$OpenClawVersionExplicit = ($RequestedOpenClawVersion.ToLowerInvariant() -ne "latest")
+$OpenClawVersion = $RequestedOpenClawVersion
+$OpenClawNodeEngine = ""
 $TokenCodexBaseUrl = "https://codex.anhlaptrinh.vn/v1"
 $TokenCodexModelId = @{ "gpt-6.2-sol" = "gpt-6.2-sol"; "gpt-6.1-terra" = "GPT-6.1-terra"; "gpt-6.3-astra" = "gpt-6.3-astra" }[$Model.ToLowerInvariant()]
 $TokenCodexProviderId = "token-codex"
@@ -57,12 +59,25 @@ function Require-Winget {
   }
 }
 
+function Get-NpmCommand {
+  $npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if ($npmCmd) {
+    return $npmCmd.Source
+  }
+  $npm = Get-Command npm -ErrorAction SilentlyContinue
+  if ($npm) {
+    return $npm.Source
+  }
+  return $null
+}
+
 function Ensure-Node {
   Refresh-Path
   $node = Get-Command node -ErrorAction SilentlyContinue
-  if ($node) {
+  $npmCmd = Get-NpmCommand
+  if ($node -and $npmCmd) {
     Write-Host "Node found: $(node -v)"
-    Write-Host "npm found: $(npm -v)"
+    Write-Host "npm found: $(& $npmCmd -v)"
     return
   }
 
@@ -70,39 +85,106 @@ function Ensure-Node {
   Write-Step "Installing Node.js LTS"
   winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements --disable-interactivity
   Refresh-Path
-  if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    throw "Node.js was installed but node is still not available in PATH. Open a new PowerShell window and rerun this script."
+  $npmCmd = Get-NpmCommand
+  if (-not (Get-Command node -ErrorAction SilentlyContinue) -or -not $npmCmd) {
+    throw "Node.js was installed but node/npm is still not available in PATH. Open a new PowerShell window and rerun this script."
   }
   Write-Host "Node installed: $(node -v)"
-  Write-Host "npm installed: $(npm -v)"
+  Write-Host "npm installed: $(& $npmCmd -v)"
+}
+
+function Resolve-OpenClawTarget {
+  $npmCmd = Get-NpmCommand
+  if (-not $npmCmd) {
+    throw "npm is required to resolve the latest OpenClaw version."
+  }
+
+  if (-not $OpenClawVersionExplicit) {
+    Write-Step "Resolving latest stable OpenClaw version from npm"
+    $resolved = (& $npmCmd view openclaw@latest version 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $resolved) {
+      throw "Failed to query the latest OpenClaw version from npm: $resolved"
+    }
+    if ($resolved -notmatch '^\d+\.\d+\.\d+$') {
+      throw "Resolved openclaw@latest version '$resolved' is not a stable release. Specify -OpenClawVersion explicitly if needed."
+    }
+    $script:OpenClawVersion = $resolved
+  } else {
+    if ($script:OpenClawVersion -notmatch '^\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?$') {
+      throw "Invalid OpenClawVersion '$($script:OpenClawVersion)'. Expected a valid npm version (e.g. 2026.12.24) or 'latest'."
+    }
+  }
+
+  $engineRange = (& $npmCmd view "openclaw@$($script:OpenClawVersion)" engines.node 2>$null | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($engineRange)) {
+    $engineRange = ">=24.16.0 <25 || >=26.1.0"
+  }
+  $script:OpenClawNodeEngine = $engineRange
+  Write-Host "Target OpenClaw version: $($script:OpenClawVersion)"
+  Write-Host "Required Node.js engines: $($script:OpenClawNodeEngine)"
 }
 
 function Assert-SupportedNode {
   $env:OPENCLAW_TARGET_VER = $OpenClawVersion
-  node -e '
-const [major, minor, patch] = process.versions.node.split(".").map(Number);
-const m = (process.env.OPENCLAW_TARGET_VER || "").match(/^(\d{4})\.(\d{1,2})\.(\d{1,2})$/);
-if (!m) {
-  console.error(`Invalid OpenClawVersion "${process.env.OPENCLAW_TARGET_VER}". Expected YYYY.M.D >= 2026.10.6.`);
-  process.exit(2);
-}
-const [, y, mo, d] = m.map(Number);
-if (y < 2026 || (y === 2026 && (mo < 10 || (mo === 10 && d < 6)))) {
-  console.error(`Unsupported OpenClaw target ${process.env.OPENCLAW_TARGET_VER}. Must be >= 2026.10.6.`);
-  process.exit(2);
-}
-const needs2422 = (y === 2026 && mo === 10);
-const supported = needs2422
-  ? ((major === 24 && (minor > 22 || (minor === 22 && patch >= 1))) || major > 26 || (major === 26 && (minor > 12 || (minor === 12 && patch >= 1))))
-  : ((major === 24 && minor >= 16) || major > 26 || (major === 26 && minor >= 1));
+  $env:OPENCLAW_NODE_ENGINE = $OpenClawNodeEngine
+  @'
+const cur = process.versions.node.split(".").map(n => parseInt(n, 10));
+const range = (process.env.OPENCLAW_NODE_ENGINE || ">=24.16.0 <25 || >=26.1.0").trim();
+const target = process.env.OPENCLAW_TARGET_VER || "latest";
+const cmp = (a, b) => {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+};
+const parseVer = (s) => {
+  const m = s.match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0), m[2] !== undefined, m[3] !== undefined];
+};
+const matchToken = (token) => {
+  const m = token.match(/^(>=|<=|>|<|=|\^|~)?(.+)$/);
+  if (!m) return false;
+  const op = m[1] || "=";
+  const p = parseVer(m[2]);
+  if (!p) return false;
+  const v = [p[0], p[1], p[2]];
+  if (op === ">=") return cmp(cur, v) >= 0;
+  if (op === ">") {
+    if (!p[3]) return cur[0] > v[0];
+    if (!p[4]) return cur[0] > v[0] || (cur[0] === v[0] && cur[1] > v[1]);
+    return cmp(cur, v) > 0;
+  }
+  if (op === "<=") {
+    if (!p[3]) return cur[0] <= v[0];
+    if (!p[4]) return cur[0] < v[0] || (cur[0] === v[0] && cur[1] <= v[1]);
+    return cmp(cur, v) <= 0;
+  }
+  if (op === "<") return cmp(cur, v) < 0;
+  if (op === "^") {
+    const upper = v[0] > 0 ? [v[0] + 1, 0, 0] : v[1] > 0 ? [0, v[1] + 1, 0] : [0, 0, v[2] + 1];
+    return cmp(cur, v) >= 0 && cmp(cur, upper) < 0;
+  }
+  if (op === "~") {
+    const upper = p[3] ? [v[0], v[1] + 1, 0] : [v[0] + 1, 0, 0];
+    return cmp(cur, v) >= 0 && cmp(cur, upper) < 0;
+  }
+  if (!p[3]) return cur[0] === v[0];
+  if (!p[4]) return cur[0] === v[0] && cur[1] === v[1];
+  return cmp(cur, v) === 0;
+};
+const clauses = range.split("||").map(s => s.trim()).filter(Boolean);
+const supported = clauses.length > 0 && clauses.some(clause => {
+  const tokens = clause.split(/\s+/).filter(Boolean);
+  return tokens.length > 0 && tokens.every(matchToken);
+});
 if (!supported) {
-  const req = needs2422 ? ">=24.22.1 <25 || >=26.12.1" : ">=24.16.0 <25 || >=26.1.0";
-  console.error(`Unsupported Node.js ${process.versions.node}. OpenClaw ${process.env.OPENCLAW_TARGET_VER} requires ${req}. Install a supported Node.js release, then rerun.`);
+  console.error(`Unsupported Node.js ${process.versions.node}. OpenClaw ${target} requires ${range}. Install a supported Node.js release, then rerun.`);
   process.exit(1);
 }
-'
+'@ | node -
   if ($LASTEXITCODE -ne 0) {
-    throw "A supported Node.js release and OpenClaw target >= 2026.10.6 are required."
+    throw "Node.js $(node -v) does not satisfy OpenClaw $OpenClawVersion requirement ($OpenClawNodeEngine)."
   }
 }
 
@@ -147,14 +229,18 @@ function Ensure-PythonPip {
 
 function Test-OpenClawVersionAtLeast {
   param([string]$InstalledRaw, [string]$MinVer)
-  if ($InstalledRaw -notmatch '(?:^|\s)(\d{4})\.(\d{1,2})\.(\d{1,2})(?:\s|\(|$)') { return $false }
+  if ($InstalledRaw -notmatch '(?:^|\s)v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?(?:\s|\(|$)') { return $false }
   $a = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
-  if ($MinVer -notmatch '^(\d{4})\.(\d{1,2})\.(\d{1,2})$') { return $false }
+  $aPre = $Matches[4]
+  if ($MinVer -notmatch '^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.]+)?$') { return $false }
   $b = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+  $bPre = $Matches[4]
   for ($i = 0; $i -lt 3; $i++) {
     if ($a[$i] -gt $b[$i]) { return $true }
     if ($a[$i] -lt $b[$i]) { return $false }
   }
+  if (-not $aPre -and $bPre) { return $true }
+  if ($aPre -and -not $bPre) { return $false }
   return $true
 }
 
@@ -163,16 +249,17 @@ function Ensure-OpenClaw {
   Add-UserPath (Join-Path $env:APPDATA "npm")
   Refresh-Path
 
+  $npmCmd = Get-NpmCommand
   $needsInstall = $true
   $existingCommand = Get-Command openclaw -ErrorAction SilentlyContinue
   if ($existingCommand) {
     $existingVersion = (& openclaw --version 2>$null | Out-String).Trim()
-    if ($LASTEXITCODE -eq 0 -and $existingVersion -match "(^|\s)$([regex]::Escape($OpenClawVersion))(\s|$)") {
+    if ($LASTEXITCODE -eq 0 -and $existingVersion -match "(^|\s)v?$([regex]::Escape($OpenClawVersion))(\s|\(|$)") {
       $needsInstall = $false
       Write-Step "OpenClaw CLI $OpenClawVersion already installed"
-    } elseif ($LASTEXITCODE -eq 0 -and (-not $OpenClawVersionExplicit) -and (Test-OpenClawVersionAtLeast -InstalledRaw $existingVersion -MinVer $MinOpenClawVersion)) {
+    } elseif ($LASTEXITCODE -eq 0 -and (-not $OpenClawVersionExplicit) -and (Test-OpenClawVersionAtLeast -InstalledRaw $existingVersion -MinVer $OpenClawVersion)) {
       $needsInstall = $false
-      Write-Step "OpenClaw CLI ($existingVersion) already satisfies >= $MinOpenClawVersion"
+      Write-Step "OpenClaw CLI ($existingVersion) is already >= latest ($OpenClawVersion)"
     } else {
       Write-Step "Updating OpenClaw CLI from $existingVersion to $OpenClawVersion"
     }
@@ -181,7 +268,7 @@ function Ensure-OpenClaw {
   }
 
   if ($needsInstall) {
-    npm install --engine-strict -g "openclaw@$OpenClawVersion"
+    & $npmCmd install --engine-strict -g "openclaw@$OpenClawVersion"
     if ($LASTEXITCODE -ne 0) {
       throw "OpenClaw $OpenClawVersion installation failed; stopping before configuration."
     }
@@ -195,11 +282,11 @@ function Ensure-OpenClaw {
   if ($LASTEXITCODE -ne 0) {
     throw "Failed to verify openclaw --version."
   }
-  if ($OpenClawVersionExplicit -and ($versionOutput -notmatch "(^|\s)$([regex]::Escape($OpenClawVersion))(\s|$)")) {
+  if ($OpenClawVersionExplicit -and ($versionOutput -notmatch "(^|\s)v?$([regex]::Escape($OpenClawVersion))(\s|\(|$)")) {
     throw "Expected OpenClaw $OpenClawVersion; stopping before configuration."
   }
-  if (-not (Test-OpenClawVersionAtLeast -InstalledRaw $versionOutput -MinVer $MinOpenClawVersion)) {
-    throw "Expected OpenClaw >= $MinOpenClawVersion; stopping before configuration."
+  if (-not $OpenClawVersionExplicit -and (-not (Test-OpenClawVersionAtLeast -InstalledRaw $versionOutput -MinVer $OpenClawVersion))) {
+    throw "Expected OpenClaw >= $OpenClawVersion; stopping before configuration."
   }
   Write-Host $versionOutput
 }
@@ -348,9 +435,10 @@ function Restart-Gateway {
 Write-Step "OpenClaw Windows classroom installer"
 Write-Host "Dashboard will be: $DashboardUrl"
 Write-Host "Gateway token will be: $Token"
-Write-Host "OpenClaw version will be: $OpenClawVersion"
+Write-Host "Requested OpenClaw version: $RequestedOpenClawVersion"
 
 Ensure-Node
+Resolve-OpenClawTarget
 Assert-SupportedNode
 Ensure-PythonPip
 Ensure-OpenClaw
