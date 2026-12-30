@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOKEN="${TOKEN:-chatbot}"
 PORT="${PORT:-18789}"
 BIND="${BIND:-loopback}"
 SKIP_CODEX="${SKIP_CODEX:-0}"
+SKIP_OWNER_ACCESS="${SKIP_OWNER_ACCESS:-0}"
+SKIP_TELEGRAM_NOTIFY="${SKIP_TELEGRAM_NOTIFY:-0}"
 REQUESTED_OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
 OPENCLAW_VERSION_EXPLICIT=""
 if [[ "${REQUESTED_OPENCLAW_VERSION}" != "latest" ]]; then
@@ -313,9 +316,42 @@ NODE
   echo "Token Codex configured: ${TOKEN_CODEX_PROVIDER_ID}/${TOKEN_CODEX_MODEL_ID}"
 }
 
+run_owner_full_access() {
+  local mode="$1"
+  if [[ "$SKIP_OWNER_ACCESS" == "1" && "$mode" != "notify" ]]; then
+    echo "Skipping full owner access setup (SKIP_OWNER_ACCESS=1)."
+    return
+  fi
+  if [[ "$SKIP_TELEGRAM_NOTIFY" == "1" && "$mode" == "notify" ]]; then
+    echo "Skipping Telegram owner notification (SKIP_TELEGRAM_NOTIFY=1)."
+    return
+  fi
+
+  local helper="${SCRIPT_DIR}/configure_owner_full_access.js"
+  if [[ ! -f "$helper" ]]; then
+    echo "Missing owner access helper script: ${helper}" >&2
+    exit 1
+  fi
+
+  if [[ "$mode" == "apply" ]]; then
+    step "Applying full owner permissions, Full Exec, and owner training policy"
+  elif [[ "$mode" == "check" ]]; then
+    step "Verifying full owner permissions compliance"
+  elif [[ "$mode" == "notify" ]]; then
+    step "Sending Telegram completion notification to owner"
+  fi
+  node "$helper" "--${mode}"
+}
+
 restart_gateway() {
   step "Restarting OpenClaw Gateway"
-  openclaw gateway restart
+  if command -v loginctl >/dev/null 2>&1 && [[ -n "${USER:-}" ]]; then
+    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+  fi
+  if ! openclaw gateway restart; then
+    openclaw gateway install || true
+    openclaw gateway start
+  fi
   sleep 10
   openclaw gateway status
 }
@@ -336,7 +372,10 @@ configure_codex_account_note
 configure_token_codex "${TOKEN_CODEX_API_KEY:-${CUSTOM_PROVIDER_API_KEY:-}}"
 openclaw config set gateway.auth.token "$TOKEN"
 openclaw config validate
+run_owner_full_access apply
 restart_gateway
+run_owner_full_access check
+run_owner_full_access notify
 
 printf '\nDONE\n'
 echo "Dashboard: ${DASHBOARD_URL}"
@@ -348,4 +387,7 @@ fi
 if [[ -n "${TOKEN_CODEX_API_KEY:-${CUSTOM_PROVIDER_API_KEY:-}}" ]]; then
   echo "Primary model: ${TOKEN_CODEX_PROVIDER_ID}/${TOKEN_CODEX_MODEL_ID}"
   echo "Base URL: ${TOKEN_CODEX_BASE_URL}"
+fi
+if [[ "$SKIP_OWNER_ACCESS" != "1" ]]; then
+  echo "Owner Full Exec & Training policy: applied and verified"
 fi

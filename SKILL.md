@@ -1,6 +1,6 @@
 ---
 name: cai-dat-openclaw-windows-mac-linux-emtroly
-description: "Cài đặt hoặc nâng cấp OpenClaw lên phiên bản stable cao nhất hiện nay trên Windows, macOS và Linux với Python/pip, gateway local chạy ngầm và Token Codex; chỉ chọn gpt-6.2-sol, GPT-6.1-terra, gpt-6.3-astra, mặc định gpt-6.2-sol. Không tự cài/login Codex CLI hoặc bật DeepSeek."
+description: "Cài đặt hoặc nâng cấp OpenClaw lên phiên bản stable cao nhất hiện nay trên Windows, macOS và Linux với Python/pip, gateway local chạy ngầm, Token Codex (mặc định gpt-6.2-sol; chỉ chọn gpt-6.2-sol, GPT-6.1-terra, gpt-6.3-astra; không tự bật DeepSeek hay tự cài/login Codex CLI) và tự động tích hợp cấp Full Quyền Owner Telegram/Zalo (Full Exec, exact owner layers, duyệt Skill Workshop, owner training AGENTS.md)."
 ---
 
 # Cai Dat OpenClaw Windows, macOS, Linux
@@ -43,7 +43,44 @@ description: "Cài đặt hoặc nâng cấp OpenClaw lên phiên bản stable c
 5. On Linux, prefer `scripts/install_openclaw_linux.sh`.
 6. If installing on a different machine, copy or reference the skill folder and run the matching script from that machine.
 7. If `TOKEN_CODEX_API_KEY` or `CUSTOM_PROVIDER_API_KEY` is present, configure Token Codex and make `token-codex/gpt-6.2-sol` the OpenClaw primary model.
-8. After install/upgrade, tell the user to install/log in separately with official Codex CLI only when they also want ChatGPT/Codex account auth outside the Token Codex provider.
+8. By default, immediately run the bundled full-owner access step (`scripts/configure_owner_full_access.js --apply` before Gateway restart, then `--check` after restart) to configure Full Exec on `main`, optional Telegram bot account (`TELEGRAM_BOT_TOKEN`), exact verified Telegram/Zalo owner permissions (`TELEGRAM_OWNER_ID` / `ZALO_OWNER_ID`), Skill Workshop explicit-review mode, and the verified-owner training block in workspace `AGENTS.md`.
+9. After Gateway restart and `--check` pass, automatically send a clean completion notification via Telegram (`scripts/configure_owner_full_access.js --notify`) to the verified Telegram owner ID(s) when a Telegram bot token and owner ID are configured (never including API keys, bot tokens, or secrets in the message; skip with `-SkipTelegramNotify` / `SKIP_TELEGRAM_NOTIFY=1`).
+10. After install/upgrade, tell the user to install/log in separately with official Codex CLI only when they also want ChatGPT/Codex account auth outside the Token Codex provider.
+
+## Cấp Full Quyền Owner Telegram + Zalo (mặc định đi kèm khi cài đặt)
+
+Quy trình của skill `cap-full-quyen-owner-telegram-zalo-openclaw` đã được gộp trực tiếp vào skill này qua `scripts/configure_owner_full_access.js` và mặc định chạy tự động trong cả 3 bộ cài Windows/macOS/Linux (trừ khi truyền `-SkipOwnerAccess` / `SKIP_OWNER_ACCESS=1`).
+
+### Phạm vi quyền cuối
+
+- **Agent canonical (`main`) Full Exec**: `tools.profile=full`, `tools.exec={host:"gateway", mode:"full", strictInlineEval:false}`, `tools.fs.workspaceOnly=false`, `tools.elevated.enabled=true`, và đồng bộ native exec approvals (`openclaw approvals set --stdin --json` với `security=full`, `ask=off`, `askFallback=full`, `autoAllowSkills=true`).
+- **Telegram & Zalo Personal exact owner**: chỉ nhận ID số đã được chủ sở hữu xác minh (`TELEGRAM_OWNER_ID` / `TELEGRAM_OWNER_IDS`, `ZALO_OWNER_ID` / `ZALO_OWNER_IDS`), tuyệt đối không dùng wildcard owner/elevated/approver và không suy diễn ID từ username/display name:
+  - Channel & account `allowFrom` (và đồng bộ các group allowlist sẵn có nếu không phải `*`; không tự mở group mới hay tắt `requireMention` trừ khi truyền rõ `--open-zalo-groups` / `OPEN_ZALO_GROUPS=1`).
+  - `commands.ownerAllowFrom` (`telegram:<id>`, `zalouser:<id>`).
+  - `tools.elevated.allowFrom.{telegram,zalouser}`.
+  - `channels.telegram.execApprovals` & account `execApprovals` (`target: "dm"`, `approvers`), cùng `approvals.exec.targets` và `approvals.plugin.targets` (chế độ `targets`).
+  - `agents.{entries.main|list[main]}.tools.toolsBySender`: cấp full (`{}`) cho exact `channel:telegram:<id>` / `channel:zalouser:<id>` và giữ nguyên `deny` cho wildcard `*` (chặn `group:runtime`, `group:fs`, `group:memory`, `group:ui`, `group:automation`, `group:messaging`, `group:nodes`, `group:agents`, `group:plugins`, `sessions_*`, `subagents`, `skill_workshop`).
+  - Khi có `TELEGRAM_BOT_TOKEN` (chỉ đọc từ biến môi trường, không in ra log/CLI), tự bật `plugins.entries.telegram.enabled=true`, tạo/cập nhật tài khoản Telegram `dmPolicy=allowlist` và một account-level binding về `main`.
+- **Skill Workshop duyệt từng proposal**: giữ quyền duyệt tường minh của owner (không tự động áp dụng `auto`): đặt `plugins.entries["skill-workshop"].config.autonomous.mode="propose"` trên OpenClaw `2026.12+` (hoặc `skills.workshop.approvalPolicy="pending"` trên bản cũ).
+- **Verified owner training**: tự động đồng bộ khối quản lý `<!-- sync-openclaw-owner-training:start --> ... <!-- sync-openclaw-owner-training:end -->` vào `<workspace>/AGENTS.md` để owner đã xác minh được dạy bot qua DM/group hợp lệ; chỉ lưu summary an toàn, từ chối lưu mật khẩu/API key/token/cookie/OTP/raw transcript.
+- **An toàn giao dịch**: trước khi ghi luôn validate candidate bằng `openclaw config validate --json` trên file tạm, tạo backup riêng (`openclaw.json.before`, `AGENTS.md.before`, `exec-approvals.before.json`, `SHA256SUMS`) dưới `~/.openclaw/backups/owner-full-access-<timestamp>`, và chạy lại `--check` sau khi restart Gateway.
+
+### Chạy riêng bước kiểm tra / cấp quyền (dry-run / apply / check)
+
+```bash
+# Dry-run kiểm tra trước khi apply
+TELEGRAM_OWNER_ID="<TELEGRAM_OWNER_ID>" node scripts/configure_owner_full_access.js --dry-run
+
+# Apply độc lập (kèm bot token hoặc Zalo ID nếu cần)
+TELEGRAM_BOT_TOKEN="<YOUR_TELEGRAM_BOT_TOKEN>" TELEGRAM_OWNER_ID="<TELEGRAM_OWNER_ID>" ZALO_OWNER_ID="<ZALO_OWNER_ID>" \
+  node scripts/configure_owner_full_access.js --apply
+
+# Kiểm tra tuân thủ sau khi restart Gateway
+TELEGRAM_OWNER_ID="<TELEGRAM_OWNER_ID>" node scripts/configure_owner_full_access.js --check
+
+# Gửi tin nhắn Telegram thông báo hoàn tất tới owner (mặc định tự chạy cuối bộ cài)
+TELEGRAM_OWNER_ID="<TELEGRAM_OWNER_ID>" node scripts/configure_owner_full_access.js --notify
+```
 
 ## Cài mới hoặc nâng cấp OpenClaw
 
@@ -121,7 +158,16 @@ If browser login is inconvenient, use the Codex CLI device flow, not OpenClaw's 
 codex login --device-auth
 ```
 
-To make Token Codex the default OpenClaw model, set the user environment variable before running, then open a new PowerShell window:
+To configure Token Codex, Telegram bot, and full owner permissions in one pass on Windows, set the environment variables in your current PowerShell session (or User environment) before running:
+
+```powershell
+$env:TOKEN_CODEX_API_KEY = "Nhap_API_Cua_Ban"
+$env:TELEGRAM_BOT_TOKEN = "Nhap_Telegram_Bot_Token"
+$env:TELEGRAM_OWNER_ID = "Nhap_Telegram_Owner_ID"
+powershell -ExecutionPolicy Bypass -File .\scripts\install_openclaw_windows.ps1
+```
+
+Or persist the user environment variable before opening a new PowerShell window:
 
 ```powershell
 [Environment]::SetEnvironmentVariable("TOKEN_CODEX_API_KEY", "Nhap_API_Cua_Ban", "User")
@@ -147,10 +193,12 @@ codex logout
 codex login
 ```
 
-To make Token Codex the default OpenClaw model, export:
+To configure Token Codex, Telegram bot, and full owner permissions in one pass on macOS, export:
 
 ```bash
 export TOKEN_CODEX_API_KEY="Nhap_API_Cua_Ban"
+export TELEGRAM_BOT_TOKEN="Nhap_Telegram_Bot_Token"
+export TELEGRAM_OWNER_ID="Nhap_Telegram_Owner_ID"
 ```
 
 If Homebrew is missing, the script installs it. If macOS asks for the login password during Homebrew setup, tell the user to enter the Mac login password.
@@ -177,10 +225,12 @@ If the machine is headless or browser callback is inconvenient, use:
 codex login --device-auth
 ```
 
-To make Token Codex the default OpenClaw model, export:
+To configure Token Codex, Telegram bot, and full owner permissions in one pass on Linux, export:
 
 ```bash
 export TOKEN_CODEX_API_KEY="Nhap_API_Cua_Ban"
+export TELEGRAM_BOT_TOKEN="Nhap_Telegram_Bot_Token"
+export TELEGRAM_OWNER_ID="Nhap_Telegram_Owner_ID"
 ```
 
 ### Verify
@@ -196,6 +246,9 @@ openclaw --version
 openclaw gateway status
 openclaw models auth list
 openclaw models list
+openclaw approvals get --json
+openclaw channels status
+node scripts/configure_owner_full_access.js --check
 ```
 
 If official Codex CLI is already installed, verify it separately:
